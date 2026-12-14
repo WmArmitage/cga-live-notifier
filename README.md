@@ -1,9 +1,10 @@
 # CGA livestream → Discord notifier
 
 Posts a committee name, hearing title and YouTube link to one Discord channel when
-a monitored stream is **live**. GitHub Actions checks every five minutes, Monday
-through Friday from 7 a.m. to 7 p.m. Eastern. No Zapier, DigitalOcean droplet,
-Discord bot account or always-running computer is required.
+a monitored stream is **live**. Committee checks run every five minutes, Monday
+through Friday from 7 a.m. to 7 p.m. Eastern. Scheduled House and Senate sessions
+are monitored separately, including evenings and weekends. No Zapier,
+DigitalOcean droplet, Discord bot account or always-running computer is required.
 
 The 23 committee feeds in `config.yml` were checked against the
 [official CGA broadcast directory](https://www.cga.ct.gov/asp/menu/broadcastmedia.asp).
@@ -70,7 +71,7 @@ droplet or locally while Actions is active: those copies do not share history.
 
 ## Timing and limitations
 
-- Checks are scheduled every five minutes, Monday–Friday, from 7:00 a.m. through
+- Committee checks are scheduled every five minutes, Monday–Friday, from 7:00 a.m. through
   the final 7:00 p.m. check in `America/New_York`. The schedule follows Eastern
   daylight saving time automatically. Manual workflow runs remain available anytime.
   GitHub can delay or drop scheduled runs, so this is not an exact five-minute
@@ -96,6 +97,61 @@ droplet or locally while Actions is active: those copies do not share history.
 See [GitHub scheduling behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule),
 [YouTube video status](https://developers.google.com/youtube/v3/docs/videos), and
 [Discord webhook delivery](https://docs.discord.com/developers/resources/webhook#execute-webhook).
+
+## House and Senate sessions
+
+**Notify House and Senate sessions** is an independent workflow. It uses the same
+Discord and YouTube secrets and the existing `NOTIFIER_ENABLED` switch. Committee
+channels, detection and working-hour schedules remain unchanged.
+
+The chamber workflow wakes every five minutes, including nights and weekends,
+offset two minutes from committee checks. It restores a saved calendar plan and
+refreshes the [CGA calendar feed](https://www.cga.ct.gov/basin/api/v1/calendar-events/)
+and its official overrides once per hour. An Actions runner still starts for each
+heartbeat; CT-N and YouTube are queried only near an unannounced chamber session.
+This avoids polling broadcasts when the calendar has no relevant session due.
+The calendar client includes CGA's missing public intermediate certificate while
+keeping full TLS and hostname verification enabled; see `certs/README.md`.
+
+For each House/Senate session, monitoring starts 15 minutes before the scheduled
+time. It remains eligible until the later of 18 hours after the start or 6 hours
+after the calendar's estimated end, allowing delayed starts and overnight coverage.
+Scheduled chamber sessions therefore override the committee weekday/7 p.m. cutoff.
+New or changed calendar entries can take up to an hour to be discovered. If CGA is
+unavailable, the last successful plan is retained and the workflow reports failure
+while still checking any known due sessions. A valid refreshed calendar replaces
+the old plan, including removals and cancellations.
+
+The checker requires CT-N's matching **live program label**, then discovers the
+current YouTube video from the House (stream 2) or Senate (stream 1) player and
+verifies that YouTube reports it live, without an end time. A program date or video
+start date must match the scheduled session date. A playable link, an upcoming
+video, an unrelated program, or a rebroadcast does not trigger an alert. If CT-N's
+markup changes or its program identity cannot be confirmed, the checker will not
+guess that the chamber is live. Actual session coverage should be observed on a
+session day to verify CT-N's labels continue to follow these formats.
+
+One confirmed notification is sent per chamber per Eastern calendar day. Calendar
+duplicates, time changes, recesses and video restarts on the same session day do
+not send additional alerts. A notification links to the chamber's CT-N player.
+Confirmed deliveries are saved immediately; failed deliveries are retried on the
+next check. As with committee notifications, a crash between delivery and remote
+history persistence can still cause a duplicate.
+
+Chamber calendar/history data is stored on **`chamber-state`**, independently of
+the committee **`notifier-state`** branch. A failed run preserves a
+`chamber-state-recovery-…` artifact. If saving chamber history fails after posting,
+restore that artifact to `state.json` on `chamber-state` before retrying. Do not
+replace committee history with a chamber recovery artifact.
+
+Manual chamber modes are `calendar` (public calendar inspection), `dry-run`
+(verify due broadcasts without posting/saving), and `check` (normal operation).
+Local runs use a separate ignored `data/chambers.json` by default:
+
+```powershell
+.\.venv\Scripts\python.exe chambers.py --calendar
+.\.venv\Scripts\python.exe chambers.py --dry-run
+```
 
 ## Failure recovery
 

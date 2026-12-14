@@ -95,6 +95,21 @@ class StateStoreTests(unittest.TestCase):
         (self.first / "data/state.json").write_text("broken", encoding="utf-8")
         self.assertNotEqual(self.state_command(self.first, "save", check=False).returncode, 0)
 
+    def test_chamber_and_committee_branches_keep_independent_histories(self):
+        self.state_command(self.first, "restore")
+        self.record(self.first)
+        self.state_command(self.first, "save")
+        self.command(self.second, sys.executable, str(SCRIPT), "restore", "--branch", "chamber-state")
+        state = app.load_state(self.second / "data/state.json")
+        self.assertEqual(state["notified"], {})
+        state["sessions_notified"] = {"house:2026-05-02": {"message_id": "456", "video_id": "c" * 11}}
+        app.save_state(self.second / "data/state.json", state)
+        self.command(self.second, sys.executable, str(SCRIPT), "save", "--branch", "chamber-state")
+        self.state_command(self.first, "restore")
+        self.assertIn("a" * 11, app.load_state(self.first / "data/state.json")["notified"])
+        self.command(self.second, sys.executable, str(SCRIPT), "restore", "--branch", "chamber-state")
+        self.assertIn("house:2026-05-02", app.load_state(self.second / "data/state.json")["sessions_notified"])
+
 
 if __name__ == "__main__":
     unittest.main()
