@@ -47,8 +47,8 @@ jobs:
 
       - name: Check streams or test connection
         env:
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY || secrets.YOUTUBE_API }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL || secrets.MERCURY_WEBHOOK }}
           MODE: ${{ inputs.mode || 'check' }}
         shell: bash
         run: |
