@@ -8,238 +8,285 @@ import os
 from pathlib import Path
 import re
 import time
-import sqlite3
-from urllib.parse import urlparse, parse_qs
-from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlparse
+import xml.etree.ElementTree as ET
 
 import requests
 import yaml
 
-DB_PATH = "/app/data/state.db"
-CFG_PATH = "/app/config.yml"
-
-YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY", "").strip()
-YOUTUBE_VIDEOS_ENDPOINT = "https://www.googleapis.com/youtube/v3/videos"
-
-
-def load_config():
-    with open(CFG_PATH, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+LOG = logging.getLogger("notifier")
+ROOT = Path(__file__).resolve().parent
+ATOM = "{http://www.w3.org/2005/Atom}"
+YT = "{http://www.youtube.com/xml/schemas/2015}"
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
+API_URL = "https://www.googleapis.com/youtube/v3/videos"
 
 
-def init_db():
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS seen_videos (
-            video_id TEXT PRIMARY KEY,
-            committee TEXT,
-            first_seen_ts INTEGER
-        )
-    """)
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS notified_live (
-            video_id TEXT PRIMARY KEY,
-            committee TEXT,
-            notified_ts INTEGER
-        )
-    """)
-
-    # next_check_ts lets us postpone checking far-future upcoming streams
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS watch_queue (
-            video_id TEXT PRIMARY KEY,
-            committee TEXT,
-            next_check_ts INTEGER
-        )
-    """)
-
-    conn.commit()
-    return conn
+class NotifierError(Exception):
+    """An actionable error safe to display without request credentials."""
 
 
-def now_ts() -> int:
-    return int(time.time())
-
-
-def parse_rfc3339(ts: str) -> int | None:
-    if not ts:
-        return None
+def load_config(path):
     try:
-        # Example: "2025-01-15T14:00:00Z"
-        if ts.endswith("Z"):
-            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-        else:
-            dt = datetime.fromisoformat(ts)
-        return int(dt.timestamp())
-    except Exception:
-        return None
+        cfg = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        raise NotifierError("Cannot read config; expected a valid YAML file.") from None
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("committees"), list) or not cfg["committees"]:
+        raise NotifierError("Config must contain a nonempty committees list.")
+    channels = set()
+    for committee in cfg["committees"]:
+        if not isinstance(committee, dict) or not isinstance(committee.get("name"), str) or not committee["name"].strip():
+            raise NotifierError("Each committee needs a name and a YouTube RSS URL.")
+        url = urlparse(str(committee.get("rss", "")))
+        channel = parse_qs(url.query).get("channel_id", [""])[0]
+        if (url.scheme != "https" or url.netloc != "www.youtube.com"
+                or url.path != "/feeds/videos.xml" or not CHANNEL_ID.fullmatch(channel)):
+            raise NotifierError(f"Invalid YouTube feed for {committee['name']}.")
+        if channel in channels:
+            raise NotifierError(f"Duplicate YouTube channel for {committee['name']}.")
+        channels.add(channel)
+        committee["channel_id"] = channel
+    return cfg["committees"]
 
 
-def extract_video_id(entry) -> str | None:
-    link = entry.get("link", "")
-    if not link:
-        return None
-    qs = parse_qs(urlparse(link).query)
-    return qs.get("v", [None])[0]
+def empty_state():
+    return {"version": 1, "pending": {}, "notified": {}}
 
 
-def post_discord(webhook_url: str, content: str):
-    resp = requests.post(webhook_url, json={"content": content}, timeout=15)
-    resp.raise_for_status()
+def load_state(path):
+    if not Path(path).exists():
+        return empty_state()
+    try:
+        state = json.loads(Path(path).read_text(encoding="utf-8"))
+        if (not isinstance(state, dict) or state.get("version") != 1
+                or any(not isinstance(state.get(key), dict) for key in ("pending", "notified"))):
+            raise ValueError
+        for key in ("pending", "notified"):
+            for video_id, record in state[key].items():
+                if (not VIDEO_ID.fullmatch(video_id) or not isinstance(record, dict)
+                        or not isinstance(record.get("channel_id"), str)
+                        or not CHANNEL_ID.fullmatch(record["channel_id"])):
+                    raise ValueError
+        return state
+    except (OSError, ValueError, TypeError):
+        raise NotifierError("Invalid state file; restore it before sending notifications.") from None
 
 
-def yt_videos_list(video_ids: list[str]) -> dict:
-    params = {
-        "key": YOUTUBE_API_KEY,
-        "part": "snippet,liveStreamingDetails",
-        "id": ",".join(video_ids),
-    }
-    r = requests.get(YOUTUBE_VIDEOS_ENDPOINT, params=params, timeout=20)
-    r.raise_for_status()
-    return r.json()
+def save_state(path, state):
+    """Replace atomically, including after each confirmed Discord delivery."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(path)
 
 
-def is_live(item: dict) -> bool:
-    snippet = item.get("snippet") or {}
-    return snippet.get("liveBroadcastContent") == "live"
+def request(method, url, *, label, **kwargs):
+    """Retry reads and explicit rate limits; keep secret URLs out of errors."""
+    for attempt in range(3):
+        try:
+            response = requests.request(method, url, timeout=(10, 25), **kwargs)
+        except requests.RequestException:
+            if method == "GET" and attempt < 2:
+                time.sleep(2 ** attempt)
+                continue
+            raise NotifierError(f"{label}: network error ({method}).") from None
+        retryable = response.status_code == 429 or (method == "GET" and response.status_code in (500, 502, 503, 504))
+        if retryable and attempt < 2:
+            try:
+                delay = float(response.headers.get("Retry-After", 2 ** attempt))
+                if response.status_code == 429:
+                    delay = float(response.json().get("retry_after", delay))
+            except (ValueError, TypeError, AttributeError):
+                delay = 2 ** attempt
+            if not 0 <= delay <= 30:
+                raise NotifierError(f"{label}: rate limited; try again next run.")
+            time.sleep(delay)
+            continue
+        if not 200 <= response.status_code < 300:
+            raise NotifierError(f"{label}: HTTP {response.status_code}; check credentials, quota or source.")
+        return response
+    raise AssertionError("unreachable")
 
 
-def is_upcoming(item: dict) -> bool:
-    snippet = item.get("snippet") or {}
-    return snippet.get("liveBroadcastContent") == "upcoming"
+def fetch_feed(committee):
+    response = request("GET", committee["rss"], label=f"Feed for {committee['name']}")
+    try:
+        root = ET.fromstring(response.content)
+        # YouTube's Atom feed may omit the UC prefix from yt:channelId.
+        feed_channel = root.findtext(YT + "channelId", "")
+        if root.tag != ATOM + "feed" or feed_channel not in (committee["channel_id"], committee["channel_id"][2:]):
+            raise ValueError
+        ids = [entry.findtext(YT + "videoId", "") for entry in root.findall(ATOM + "entry")]
+        if any(not VIDEO_ID.fullmatch(vid) for vid in ids):
+            raise ValueError
+        return ids
+    except (ET.ParseError, ValueError):
+        raise NotifierError(f"Feed for {committee['name']}: invalid YouTube Atom feed.") from None
 
 
-def scheduled_start_ts(item: dict) -> int | None:
-    lsd = item.get("liveStreamingDetails") or {}
-    return parse_rfc3339(lsd.get("scheduledStartTime"))
+def fetch_videos(ids, api_key):
+    response = request("GET", API_URL, label="YouTube API", params={
+        "key": api_key, "part": "snippet,liveStreamingDetails", "id": ",".join(ids),
+    })
+    try:
+        data = response.json()
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            raise ValueError
+        items = {item["id"]: item for item in data["items"]}
+        for video_id, item in items.items():
+            snippet = item.get("snippet")
+            if (not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id)
+                    or not isinstance(snippet, dict)
+                    or not isinstance(snippet.get("channelId"), str)
+                    or not isinstance(snippet.get("title"), str)
+                    or snippet.get("liveBroadcastContent") not in ("live", "upcoming", "none")
+                    or not isinstance(item.get("liveStreamingDetails", {}), dict)):
+                raise ValueError
+        return items
+    except (ValueError, TypeError, KeyError):
+        raise NotifierError("YouTube API returned an invalid response.") from None
 
 
-def main():
-    if not YOUTUBE_API_KEY:
-        raise SystemExit("Missing YOUTUBE_API_KEY in environment (.env)")
+def validate_webhook(webhook):
+    url = urlparse(webhook)
+    if (url.scheme != "https" or url.netloc not in ("discord.com", "discordapp.com")
+            or not re.fullmatch(r"/api(?:/v\d+)?/webhooks/\d+/[A-Za-z0-9_.-]+", url.path)
+            or url.query or url.fragment):
+        raise NotifierError("Set DISCORD_WEBHOOK_URL to a Discord channel webhook URL.")
 
-    cfg = load_config()
-    poll_cfg = cfg.get("poll", {}) or {}
 
-    rss_minutes = int(poll_cfg.get("rss_minutes", 10))
-    watch_seconds = int(poll_cfg.get("watch_seconds", 60))
-    watch_window_hours = int(poll_cfg.get("watch_window_hours", 4))
+def post_discord(webhook, content):
+    response = request("POST", webhook, label="Discord webhook", params={"wait": "true"},
+                       json={"content": content, "allowed_mentions": {"parse": []}})
+    try:
+        message = response.json()
+        if not isinstance(message, dict) or not message.get("id"):
+            raise ValueError
+        return message["id"]
+    except (ValueError, TypeError):
+        raise NotifierError("Discord did not confirm message delivery.") from None
 
-    webhook = (cfg.get("global_webhook_url") or "").strip()
-    if not webhook or "PASTE_" in webhook:
-        raise SystemExit("Set global_webhook_url in config.yml to your Discord webhook URL.")
 
-    committees = cfg.get("committees", []) or []
-    if not committees:
-        raise SystemExit("No committees found in config.yml")
+def escape_markdown(text):
+    return re.sub(r"([\\`*_{}\[\]()<>|~])", r"\\\1", text.replace("\n", " "))
 
-    conn = init_db()
-    cur = conn.cursor()
 
-    last_rss_check = 0
+def run_once(committees, state, state_path, api_key, webhook, dry_run=False):
+    by_channel = {committee["channel_id"]: committee for committee in committees}
+    candidates = {vid: record for vid, record in state["pending"].items() if record["channel_id"] in by_channel}
+    errors = feeds_ok = live = notified = 0
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = {pool.submit(fetch_feed, committee): committee for committee in committees}
+        for future in as_completed(futures):
+            committee = futures[future]
+            try:
+                for video_id in future.result():
+                    candidates[video_id] = {"channel_id": committee["channel_id"]}
+                feeds_ok += 1
+            except NotifierError as error:
+                LOG.error("%s", error)
+                errors += 1
+    candidates = {vid: record for vid, record in candidates.items() if vid not in state["notified"]}
+    # Retain discovered IDs on API/delivery failures, even after they leave RSS.
+    state["pending"] = candidates.copy()
+    if not dry_run:
+        save_state(state_path, state)
+    ids = sorted(candidates)
+    for offset in range(0, len(ids), 50):
+        batch = ids[offset:offset + 50]
+        try:
+            items = fetch_videos(batch, api_key)
+        except NotifierError as error:
+            LOG.error("%s", error)
+            errors += 1
+            continue
+        for video_id in batch:
+            item = items.get(video_id)
+            if item is None:
+                state["pending"].pop(video_id, None)
+                continue
+            channel_id = candidates[video_id]["channel_id"]
+            if item["snippet"].get("channelId") != channel_id:
+                LOG.error("YouTube returned a different channel for video %s", video_id)
+                errors += 1
+                continue
+            status = item["snippet"].get("liveBroadcastContent", "none")
+            details = item.get("liveStreamingDetails") or {}
+            if details.get("actualEndTime") or status not in ("live", "upcoming"):
+                state["pending"].pop(video_id, None)
+                continue
+            if status == "upcoming":
+                continue
+            live += 1
+            name = by_channel[channel_id]["name"]
+            title = item["snippet"].get("title", "Livestream")
+            content = (f"**{escape_markdown(name[:120])} Committee is live!**\n"
+                       f"{escape_markdown(title[:300])}\nhttps://www.youtube.com/watch?v={video_id}")
+            if dry_run:
+                LOG.info("Would notify: %s | %s | %s", name, title, video_id)
+                continue
+            try:
+                message_id = post_discord(webhook, content)
+            except NotifierError as error:
+                LOG.error("%s (video %s)", error, video_id)
+                errors += 1
+                continue
+            state["notified"][video_id] = {"channel_id": channel_id, "message_id": message_id}
+            state["pending"].pop(video_id, None)
+            save_state(state_path, state)
+            notified += 1
+            LOG.info("Notified: %s | %s", name, video_id)
+    if not dry_run:
+        save_state(state_path, state)
+    summary = (f"Feeds: {feeds_ok}/{len(committees)}; videos checked: {len(ids)}; "
+               f"live: {live}; notifications sent: {notified}; errors: {errors}.")
+    LOG.info("%s%s", "DRY RUN — " if dry_run else "", summary)
+    summary_path = os.getenv("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as output:
+            output.write(f"{'Dry run' if dry_run else 'Livestream check'}: {summary}\n")
+    return 1 if errors else 0
 
-    while True:
-        now = now_ts()
 
-        # 1) RSS sweep (free)
-        if now - last_rss_check >= rss_minutes * 60:
-            last_rss_check = now
-
-            for c in committees:
-                committee = c["name"]
-                rss = c["rss"]
-
-                feed = feedparser.parse(rss)
-                for entry in feed.entries[:12]:
-                    vid = extract_video_id(entry)
-                    if not vid:
-                        continue
-
-                    # record first seen
-                    cur.execute("SELECT 1 FROM seen_videos WHERE video_id=?", (vid,))
-                    if cur.fetchone() is None:
-                        cur.execute(
-                            "INSERT INTO seen_videos(video_id, committee, first_seen_ts) VALUES(?,?,?)",
-                            (vid, committee, now),
-                        )
-                        conn.commit()
-
-                    # add/update watch queue: check soon (unless we already postponed)
-                    cur.execute("SELECT next_check_ts FROM watch_queue WHERE video_id=?", (vid,))
-                    row = cur.fetchone()
-                    if row is None:
-                        cur.execute(
-                            "INSERT INTO watch_queue(video_id, committee, next_check_ts) VALUES(?,?,?)",
-                            (vid, committee, now),  # check ASAP
-                        )
-                        conn.commit()
-
-        # 2) Watch loop (API) - only check items whose next_check_ts <= now
-        cur.execute("SELECT video_id, committee, next_check_ts FROM watch_queue WHERE next_check_ts <= ?", (now,))
-        due = cur.fetchall()
-
-        if due:
-            # batch IDs (max 50 per API call)
-            ids = [x[0] for x in due]
-            id_to_committee = {x[0]: x[1] for x in due}
-
-            for i in range(0, len(ids), 50):
-                batch = ids[i:i+50]
-                data = yt_videos_list(batch)
-                items = {it["id"]: it for it in data.get("items", [])}
-
-                for vid in batch:
-                    committee = id_to_committee.get(vid, "Committee")
-                    item = items.get(vid)
-
-                    if not item:
-                        # video disappeared or private; stop tracking
-                        cur.execute("DELETE FROM watch_queue WHERE video_id=?", (vid,))
-                        conn.commit()
-                        continue
-
-                    if is_live(item):
-                        # notify once
-                        cur.execute("SELECT 1 FROM notified_live WHERE video_id=?", (vid,))
-                        if cur.fetchone() is None:
-                            msg = f"**{committee} Committee is Live!**\nhttps://www.youtube.com/watch?v={vid}"
-                            post_discord(webhook, msg)
-                            cur.execute(
-                                "INSERT INTO notified_live(video_id, committee, notified_ts) VALUES(?,?,?)",
-                                (vid, committee, now),
-                            )
-                            conn.commit()
-
-                        # stop tracking after notify
-                        cur.execute("DELETE FROM watch_queue WHERE video_id=?", (vid,))
-                        conn.commit()
-                        continue
-
-                    # If upcoming, postpone checks until within watch_window_hours of scheduled start
-                    if is_upcoming(item):
-                        start = scheduled_start_ts(item)
-                        if start:
-                            window = watch_window_hours * 3600
-                            if start - now > window:
-                                next_check = start - window
-                                cur.execute(
-                                    "UPDATE watch_queue SET next_check_ts=? WHERE video_id=?",
-                                    (next_check, vid),
-                                )
-                                conn.commit()
-                                continue
-
-                    # Default: check again soon
-                    cur.execute(
-                        "UPDATE watch_queue SET next_check_ts=? WHERE video_id=?",
-                        (now + watch_seconds, vid),
-                    )
-                    conn.commit()
-
-        time.sleep(watch_seconds)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "config.yml")
+    parser.add_argument("--state", type=Path, default=ROOT / "data" / "state.json")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Check YouTube without posting or saving state.")
+    mode.add_argument("--check-feeds", action="store_true", help="Validate feeds without credentials.")
+    mode.add_argument("--test-discord", action="store_true", help="Send one connection test to Discord.")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    try:
+        if args.test_discord:
+            webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+            validate_webhook(webhook)
+            post_discord(webhook, "CGA livestream notifier is connected to this Discord channel.")
+            LOG.info("Discord confirmed the test message.")
+            return 0
+        committees = load_config(args.config)
+        if args.check_feeds:
+            errors = 0
+            for committee in committees:
+                try:
+                    LOG.info("%s: %d videos", committee["name"], len(fetch_feed(committee)))
+                except NotifierError as error:
+                    LOG.error("%s", error)
+                    errors += 1
+            return 1 if errors else 0
+        api_key = os.environ.get("YOUTUBE_API_KEY", "").strip()
+        if not api_key:
+            raise NotifierError("Set YOUTUBE_API_KEY to a key with YouTube Data API v3 enabled.")
+        webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+        if not args.dry_run:
+            validate_webhook(webhook)
+        return run_once(committees, load_state(args.state), args.state, api_key, webhook, args.dry_run)
+    except (NotifierError, OSError) as error:
+        LOG.error("%s", error)
+        return 1
 
 
 if __name__ == "__main__":

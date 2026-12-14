@@ -1,10 +1,5 @@
-poll:
-  rss_minutes: 10
-  watch_seconds: 60
-  watch_window_hours: 4
-
-global_webhook_url: "https://discord.com/api/webhooks/1454653384958410907/EfNOPcyGdfU4WzHyE4ElyK1VUcYQ5QcbdH3AXIlZxYyhGvVCpDGfwf-YkAEP-aW79aQa"
-
+# Committee channels verified against https://www.cga.ct.gov/asp/menu/broadcastmedia.asp
+# Credentials belong in environment variables / GitHub Actions secrets.
 committees:
   - name: "Aging"
     rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCIJep6eGHwHaynbF3W-pi4w"
