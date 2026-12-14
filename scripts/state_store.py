@@ -24,10 +24,10 @@ def git(*args, input=None, check=True):
     return result
 
 
-def restore():
+def restore(branch=BRANCH):
     # Exit 2 means no matching branch. Authentication/network failures must not
     # be mistaken for a fresh install, which would resend existing notifications.
-    result = git("ls-remote", "--exit-code", "origin", BRANCH, check=False)
+    result = git("ls-remote", "--exit-code", "origin", branch, check=False)
     if result.returncode == 2:
         save_state(STATE, empty_state())
         MARKER.write_text("", encoding="utf-8")
@@ -35,7 +35,7 @@ def restore():
         return
     if result.returncode:
         raise NotifierError("Cannot read remote state branch; refusing to start with empty history.")
-    git("fetch", "--no-tags", "--depth=1", "origin", BRANCH)
+    git("fetch", "--no-tags", "--depth=1", "origin", branch)
     head = git("rev-parse", "FETCH_HEAD").stdout.strip()
     content = git("show", f"{head}:state.json").stdout
     STATE.parent.mkdir(parents=True, exist_ok=True)
@@ -45,7 +45,7 @@ def restore():
     print("Restored notification history.")
 
 
-def persist():
+def persist(branch=BRANCH):
     if not MARKER.exists() or not STATE.exists():
         raise NotifierError("State was not restored; refusing to overwrite remote history.")
     load_state(STATE)
@@ -65,17 +65,18 @@ def persist():
     parent = ["-p", head] if head else []
     commit = git("commit-tree", tree, *parent, input="Update livestream notification history\n").stdout.strip()
     # A normal fast-forward push rejects concurrent changes instead of losing them.
-    git("push", "origin", f"{commit}:{BRANCH}")
+    git("push", "origin", f"{commit}:{branch}")
     MARKER.write_text(commit, encoding="utf-8")
-    print("Saved notification history to notifier-state.")
+    print(f"Saved notification history to {branch.rsplit('/', 1)[-1]}.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("restore", "save"))
+    parser.add_argument("--branch", choices=("notifier-state", "chamber-state"), default="notifier-state")
     args = parser.parse_args()
     try:
-        (restore if args.action == "restore" else persist)()
+        (restore if args.action == "restore" else persist)(f"refs/heads/{args.branch}")
         return 0
     except (NotifierError, OSError, subprocess.CalledProcessError):
         # Git diagnostics may contain authenticated remote URLs. Keep them private.
