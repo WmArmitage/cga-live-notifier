@@ -1,8 +1,9 @@
 # CGA livestream → Discord notifier
 
 Posts a committee name, hearing title and YouTube link to one Discord channel when
-a monitored stream is **live**. GitHub Actions checks every five minutes; no Zapier,
-DigitalOcean droplet, Discord bot account or always-running computer is required.
+a monitored stream is **live**. GitHub Actions checks every five minutes, Monday
+through Friday from 7 a.m. to 7 p.m. Eastern. No Zapier, DigitalOcean droplet,
+Discord bot account or always-running computer is required.
 
 The 23 committee feeds in `config.yml` were checked against the
 [official CGA broadcast directory](https://www.cga.ct.gov/asp/menu/broadcastmedia.asp).
@@ -69,9 +70,12 @@ droplet or locally while Actions is active: those copies do not share history.
 
 ## Timing and limitations
 
-- Checks are scheduled at minutes 2, 7, 12, and so on, around the clock. GitHub can
-  delay or drop scheduled runs, so this is not an exact five-minute delivery promise.
-  A short stream can start and finish between checks.
+- Checks are scheduled every five minutes, Monday–Friday, from 7:00 a.m. through
+  the final 7:00 p.m. check in `America/New_York`. The schedule follows Eastern
+  daylight saving time automatically. Manual workflow runs remain available anytime.
+  GitHub can delay or drop scheduled runs, so this is not an exact five-minute
+  delivery promise. A stream can start and finish between checks or outside the
+  scheduled hours without being detected.
 - Discovery depends on YouTube publishing a stream in its channel feed. Feeds contain
   only recent entries; streams missing from the feed or removed before discovery
   cannot be detected. A stream discovered as upcoming is remembered persistently.

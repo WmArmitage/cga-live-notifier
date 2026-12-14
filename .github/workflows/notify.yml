@@ -2,8 +2,12 @@ name: Notify livestreams
 
 on:
   schedule:
-    # Offset from the top of the hour to reduce scheduler congestion.
-    - cron: '2-57/5 * * * *'
+    # Weekdays, 7:00 a.m.–7:00 p.m. Eastern, including the final 7:00 p.m. check.
+    # The IANA timezone follows daylight saving time automatically.
+    - cron: '*/5 7-18 * * 1-5'
+      timezone: America/New_York
+    - cron: '0 19 * * 1-5'
+      timezone: America/New_York
   workflow_dispatch:
     inputs:
       mode:
