@@ -5,7 +5,8 @@ services:
     volumes:
       - ./data:/app/data
       - ./config.yml:/app/config.yml:ro
-    restart: unless-stopped
+    # The checker now runs once. GitHub Actions is the recommended scheduler.
+    restart: "no"
     logging:
       driver: "json-file"
       options:

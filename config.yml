@@ -1,10 +1,5 @@
-poll:
-  rss_minutes: 10
-  watch_seconds: 60
-  watch_window_hours: 4
-
-global_webhook_url: ""
-
+# Committee channels verified against https://www.cga.ct.gov/asp/menu/broadcastmedia.asp
+# Credentials belong in environment variables / GitHub Actions secrets.
 committees:
   - name: "Aging"
     rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCIJep6eGHwHaynbF3W-pi4w"
@@ -27,25 +22,25 @@ committees:
   - name: "Finance, Revenue & Bonding"
     rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UC_YzYQ37ogO6vBD5izP6xmg"
   - name: "General Law"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCwoAXAEVbgVd8Olzj8L07Og"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCXxaol184RUhUij_8HnLPkg"
   - name: "Government Administration & Elections"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCZYYRHzG0LmSkRcG_cCUV5Q"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCzakPMlj0LigvokDrkgiDVw"
   - name: "Higher Education & Employment Advancement"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCjlg4Rvko5Yc4_gBmi1VvJg"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCjBk_HcyIQOXDF2DkMIwW8A"
   - name: "Human Services"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCRPZ6LdA2yOGUQIRLLqQfEA"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCQ9z8NNwMWD93A5mSPG3olQ"
   - name: "Insurance & Real Estate"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWGEqdQAy0I97PqtAgxJCqA"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCWGEqdQAy0I97ecZS9oHR6Q"
   - name: "Judiciary"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCaZ1ujQWzOqbtURoR6oTewA"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCaZ1ujQWzOqbtQaQp7ZBxbA"
   - name: "Labor & Public Employees"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCUCXzOic28n4vXtOETFVvLA"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCUCXzOic28n4vbxY_a7iQMQ"
   - name: "Planning & Development"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UC3_t7cUwTQZL0jnNY5RDAXg"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCEsDMNXQCzttdT-G9ImVJIg"
   - name: "Public Health"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCe-LxwJs29xhxXSU6xJt_UA"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCVar8mwBZBydf7-nD_beT3Q"
   - name: "Public Safety & Security"
-    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCwcQuT6Q8-0px-evR5pIumQ"
+    rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UC79FGBexHPfSG20XQVjI_BQ"
   - name: "Regulation Review"
     rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCMOWtnNOUDJ22IwrRkMc1tQ"
   - name: "Transportation"
